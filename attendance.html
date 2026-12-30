@@ -75,8 +75,8 @@
             <label for="punchType">Tipo de fichada</label>
             <select id="punchType">
               <option value="work_start">Inicio de jornada</option>
-              <option value="lunch_start">Inicio de descanso / almuerzo</option>
-              <option value="lunch_end">Fin de descanso / almuerzo</option>
+              <option value="lunch_start">Inicio de descanso</option>
+              <option value="lunch_end">Fin de descanso</option>
               <option value="work_end">Fin de jornada</option>
             </select>
           </div>
@@ -98,8 +98,8 @@
         <div class="row" style="gap:8px;">
           <select id="statusFilter" style="width:auto; margin:0; padding:8px 10px; font-size:13px;">
             <option value="all">Todos los estados</option>
-            <option value="pending_review">Pendiente revisión</option>
-            <option value="auto_ok">OK automático</option>
+            <option value="pending_review">Pendiente de revisión</option>
+            <option value="auto_ok">Aprobada automáticamente</option>
             <option value="approved">Aprobada</option>
             <option value="rejected">Rechazada</option>
           </select>
@@ -110,7 +110,7 @@
         <table>
           <thead>
             <tr>
-              <th>Fecha/Hora</th>
+              <th>Fecha y hora</th>
               <th id="memberHeader" class="hidden">Persona</th>
               <th>Tipo</th>
               <th>GPS (Google Maps)</th>
@@ -135,7 +135,7 @@
       <img id="photoImg" alt="Selfie" />
       <div class="row">
         <a id="photoExternalLink" href="#" target="_blank" rel="noopener">Abrir enlace temporal</a>
-        <span style="color:var(--muted); font-size:12px;">Expira en 2 min</span>
+        <span style="color:var(--muted); font-size:12px;">Vence en 2 min</span>
       </div>
     </div>
   </div>
@@ -146,6 +146,57 @@
     const SUPABASE_URL = 'https://bstbrbgyanxxohiwcbvz.supabase.co';
     const SUPABASE_KEY = 'sb_publishable_qKkNspc-6sDSmrFQEQFcJw_ElySs2uX';
     const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    const PUNCH_LABELS = {
+      work_start: 'Inicio de jornada',
+      lunch_start: 'Inicio de descanso',
+      lunch_end: 'Fin de descanso',
+      work_end: 'Fin de jornada'
+    };
+
+    const STATUS_LABELS = {
+      pending_review: 'Pendiente de revisión',
+      auto_ok: 'Aprobada automáticamente',
+      approved: 'Aprobada',
+      rejected: 'Rechazada'
+    };
+
+    const EXCEPTION_LABELS = {
+      missing_selfie: 'sin selfie',
+      low_gps_accuracy: 'GPS poco preciso',
+      out_of_order_work_start: 'inicio de jornada fuera de orden',
+      out_of_order_work_end: 'fin de jornada fuera de orden',
+      out_of_order_lunch_start: 'inicio de descanso fuera de orden',
+      out_of_order_lunch_end: 'fin de descanso fuera de orden',
+      outside_geofence: 'fuera de zona permitida',
+      mock_location: 'ubicación simulada',
+      duplicate_punch: 'fichada duplicada'
+    };
+
+    const ROLE_LABELS = {
+      admin: 'Administrador',
+      supervisor: 'Supervisor',
+      employee: 'Empleado',
+      member: 'Miembro'
+    };
+
+    function formatPunchType(type) {
+      return PUNCH_LABELS[type] || type.replaceAll('_', ' ');
+    }
+
+    function formatStatus(status) {
+      return STATUS_LABELS[status] || status.replaceAll('_', ' ');
+    }
+
+    function formatExceptions(reasonText) {
+      if (!reasonText) return '';
+      return reasonText
+        .split(',')
+        .map(part => part.trim())
+        .filter(Boolean)
+        .map(code => EXCEPTION_LABELS[code] || code.replaceAll('_', ' '))
+        .join(', ');
+    }
 
     const sessionInfo = document.getElementById('sessionInfo');
     const companySelect = document.getElementById('companySelect');
@@ -186,7 +237,7 @@
 
     function getPosition() {
       return new Promise((resolve, reject) => {
-        if (!navigator.geolocation) return reject(new Error('GPS no disponible'));
+        if (!navigator.geolocation) return reject(new Error('GPS no disponible en este dispositivo'));
         navigator.geolocation.getCurrentPosition(
           pos => resolve(pos.coords),
           err => reject(new Error(`Error de GPS: ${err.message}`)),
@@ -210,7 +261,7 @@
     window.openPhoto = async (bucket, path, label) => {
       const { data, error } = await supabase.storage.from(bucket || 'selfies').createSignedUrl(path, 120);
       if (error || !data?.signedUrl) {
-        alert(`No se pudo abrir la foto: ${error?.message || 'sin URL'}`);
+        alert(`No se pudo abrir la foto: ${error?.message || 'sin enlace'}`);
         return;
       }
       photoTitle.textContent = label || 'Selfie de fichada';
@@ -237,7 +288,7 @@
 
     window.rejectEvent = async (eventId) => {
       const prev = eventsCache.get(eventId)?.review_note || '';
-      const note = prompt('Motivo del rechazo (requerido):', prev);
+      const note = prompt('Motivo del rechazo (obligatorio):', prev);
       if (note === null) return;
       if (!note.trim()) return alert('Debés ingresar un motivo para rechazar.');
 
@@ -257,7 +308,7 @@
 
     window.editNote = async (eventId) => {
       const prev = eventsCache.get(eventId)?.review_note || '';
-      const note = prompt('Editar comentario / nota de revisión:', prev);
+      const note = prompt('Editar comentario de revisión:', prev);
       if (note === null) return;
 
       const { error } = await supabase
@@ -299,9 +350,10 @@
 
       if (error) return setMsg(`Error cargando empresas: ${error.message}`, 'err');
       membershipsMap = new Map(data.map(m => [m.company_id, m]));
-      companySelect.innerHTML = data.map(m =>
-        `<option value="${m.company_id}">${m.companies?.name ?? m.company_id} (${m.role})</option>`
-      ).join('');
+      companySelect.innerHTML = data.map(m => {
+        const roleLabel = ROLE_LABELS[m.role] || m.role;
+        return `<option value="${m.company_id}">${m.companies?.name ?? m.company_id} (${roleLabel})</option>`;
+      }).join('');
       await loadEvents();
     }
 
@@ -320,7 +372,7 @@
       if (!companyId) return;
 
       const manager = isManager(companyId);
-      scopeBadge.textContent = manager ? 'Vista equipo (admin/supervisor)' : 'Mis fichadas';
+      scopeBadge.textContent = manager ? 'Vista de equipo' : 'Mis fichadas';
       memberHeader.classList.toggle('hidden', !manager);
       actionsHeader.classList.toggle('hidden', !manager);
       await loadMemberNames(companyId);
@@ -351,19 +403,21 @@
       eventsCache = new Map(data.map(ev => [ev.id, ev]));
 
       eventsBody.innerHTML = data.map(ev => {
+        const punchLabel = formatPunchType(ev.punch_type);
         const photoBtn = ev.selfie_path
-          ? `<button type="button" class="ghost small" onclick="openPhoto('${ev.selfie_bucket || 'selfies'}','${ev.selfie_path}','${ev.punch_type} · ${new Date(ev.recorded_at).toLocaleString()}')">Ver foto</button>`
+          ? `<button type="button" class="ghost small" onclick="openPhoto('${ev.selfie_bucket || 'selfies'}','${ev.selfie_path}','${punchLabel} · ${new Date(ev.recorded_at).toLocaleString()}')">Ver foto</button>`
           : '—';
 
         const isReviewed = Boolean(ev.reviewed_at) && ev.review_status !== 'pending_review';
         const reviewerName = ev.reviewed_by ? (memberNamesMap.get(ev.reviewed_by) || 'Revisor') : null;
         const reviewedBadge = isReviewed
-          ? `<span class="reviewed-pill">Revisada${reviewerName ? ` · ${reviewerName}` : ''}</span>`
+          ? `<span class="reviewed-pill">Revisada · ${reviewerName}</span>`
           : '';
 
-        const statusText = ev.is_exception
-          ? `${ev.review_status} (${ev.exception_reason || 'excepción'})`
-          : ev.review_status;
+        const exceptionsEs = ev.is_exception ? formatExceptions(ev.exception_reason) : '';
+        const statusText = exceptionsEs
+          ? `${formatStatus(ev.review_status)} (${exceptionsEs})`
+          : formatStatus(ev.review_status);
 
         const memberCell = manager
           ? `<td>${memberNamesMap.get(ev.user_id) || ev.user_id.slice(0, 8)}</td>`
@@ -384,17 +438,17 @@
           <tr>
             <td>${new Date(ev.recorded_at).toLocaleString()}</td>
             ${memberCell}
-            <td>${ev.punch_type}</td>
+            <td>${punchLabel}</td>
             <td>
               <a href="${mapsUrl(ev.latitude, ev.longitude)}" target="_blank" rel="noopener">
                 ${ev.latitude.toFixed(5)}, ${ev.longitude.toFixed(5)}
               </a>
-              <div style="color:var(--muted); font-size:12px;">Error aprox.: ±${Math.round(ev.accuracy_meters)} m</div>
+              <div style="color:var(--muted); font-size:12px;">Margen de error: ±${Math.round(ev.accuracy_meters)} m</div>
             </td>
             <td class="${ev.is_exception ? 'warn' : 'ok'}">
               ${statusText} ${reviewedBadge}
-              ${ev.reviewed_at ? `<div style="color:var(--muted); font-size:11px;">Revisado: ${new Date(ev.reviewed_at).toLocaleString()}</div>` : ''}
-              ${ev.review_note ? `<div style="color:var(--muted); font-size:12px;">Nota: ${ev.review_note}</div>` : ''}
+              ${ev.reviewed_at ? `<div style="color:var(--muted); font-size:11px;">Revisada el ${new Date(ev.reviewed_at).toLocaleString()}</div>` : ''}
+              ${ev.review_note ? `<div style="color:var(--muted); font-size:12px;">Comentario: ${ev.review_note}</div>` : ''}
             </td>
             <td>${photoBtn}</td>
             ${actionsCell}
@@ -423,7 +477,7 @@
           const { error: upErr } = await supabase.storage
             .from('selfies')
             .upload(selfiePath, file, { contentType: file.type || 'image/jpeg', upsert: false });
-          if (upErr) throw new Error(`Error subiendo selfie: ${upErr.message}`);
+          if (upErr) throw new Error(`Error al subir la selfie: ${upErr.message}`);
         }
 
         const { data, error } = await supabase.rpc('record_punch', {
@@ -437,7 +491,7 @@
           p_device_id: getDeviceId(),
           p_device_platform: navigator.platform || 'web',
           p_device_model: navigator.userAgent.slice(0, 80),
-          p_app_version: 'web-0.3',
+          p_app_version: 'web-0.4',
           p_is_mock_location: false,
           p_selfie_path: selfiePath,
           p_selfie_sha256: selfieHash,
@@ -445,10 +499,11 @@
           p_speed_mps: coords.speed
         });
 
-        if (error) throw new Error(`Error en record_punch: ${error.message}`);
+        if (error) throw new Error(`Error al registrar la fichada: ${error.message}`);
+        const exceptionsEs = data.is_exception ? formatExceptions(data.exception_reason) : '';
         setMsg(
-          `Fichada guardada (${data.status}). Estado: ${data.review_status}` +
-          (data.is_exception ? ` | Excepción: ${data.exception_reason}` : ''),
+          `Fichada registrada. Estado: ${formatStatus(data.review_status)}` +
+          (exceptionsEs ? ` · Observaciones: ${exceptionsEs}` : ''),
           data.is_exception ? 'warn' : 'ok'
         );
         document.getElementById('selfieInput').value = '';
