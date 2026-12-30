@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fichadas y GPS</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --text: #f8fafc;
+      --muted: #94a3b8; --accent: #38bdf8; --border: #334155;
+      --ok: #22c55e; --err: #ef4444; --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    .wrap { max-width: 900px; margin: 0 auto; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 16px; padding: 22px; margin-bottom: 16px;
+    }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    a { color: var(--accent); text-decoration: none; font-weight: 700; }
+    label { display: block; font-size: 14px; margin-bottom: 6px; color: #cbd5e1; }
+    select, input {
+      width: 100%; padding: 11px; border-radius: 10px;
+      border: 1px solid var(--border); background: #0f172a; color: var(--text);
+      margin-bottom: 12px; font-size: 15px;
+    }
+    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    button {
+      padding: 12px 18px; border-radius: 10px; border: 0;
+      background: var(--accent); color: #082f49; font-weight: 700; cursor: pointer;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    .msg { margin-top: 10px; font-size: 14px; white-space: pre-wrap; }
+    .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card row">
+      <div>
+        <h1 style="margin:0;">Fichadas y GPS</h1>
+        <div id="sessionInfo" style="color:var(--muted); font-size:14px;">Verificando sesión...</div>
+      </div>
+      <a href="./index.html">← Volver al Hub</a>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0;">Registrar fichada</h2>
+      <form id="punchForm">
+        <div class="grid2">
+          <div>
+            <label for="companySelect">Empresa</label>
+            <select id="companySelect"></select>
+          </div>
+          <div>
+            <label for="punchType">Tipo de fichada</label>
+            <select id="punchType">
+              <option value="work_start">Inicio de jornada</option>
+              <option value="lunch_start">Inicio de descanso / almuerzo</option>
+              <option value="lunch_end">Fin de descanso / almuerzo</option>
+              <option value="work_end">Fin de jornada</option>
+            </select>
+          </div>
+        </div>
+
+        <label for="selfieInput">Selfie (opcional según empresa)</label>
+        <input id="selfieInput" type="file" accept="image/*" capture="user" />
+
+        <button type="submit" id="punchBtn">Fichar ahora</button>
+        <div id="punchMsg" class="msg"></div>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:10px;">
+        <h2 style="margin:0;">Últimas fichadas</h2>
+        <button type="button" id="refreshBtn" style="background:transparent; color:var(--text); border:1px solid var(--border);">Actualizar</button>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Fecha/Hora</th>
+              <th>Tipo</th>
+              <th>GPS</th>
+              <th>Estado</th>
+              <th>Selfie</th>
+            </tr>
+          </thead>
+          <tbody id="eventsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+    const SUPABASE_URL = 'https://bstbrbgyanxxohiwcbvz.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_qKkNspc-6sDSmrFQEQFcJw_ElySs2uX';
+    const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    const sessionInfo = document.getElementById('sessionInfo');
+    const companySelect = document.getElementById('companySelect');
+    const punchForm = document.getElementById('punchForm');
+    const punchBtn = document.getElementById('punchBtn');
+    const punchMsg = document.getElementById('punchMsg');
+    const eventsBody = document.getElementById('eventsBody');
+    const refreshBtn = document.getElementById('refreshBtn');
+
+    let currentUser = null;
+
+    function setMsg(text, cls = 'ok') {
+      punchMsg.textContent = text;
+      punchMsg.className = `msg ${cls}`;
+    }
+
+    function getPosition() {
+      return new Promise((resolve, reject) => {
+        if (!navigator.geolocation) return reject(new Error('GPS no disponible en este navegador'));
+        navigator.geolocation.getCurrentPosition(
+          pos => resolve(pos.coords),
+          err => reject(new Error(`Error de GPS: ${err.message}`)),
+          { enableHighAccuracy: true, timeout: 12000 }
+        );
+      });
+    }
+
+    async function sha256Hex(file) {
+      const buf = await file.arrayBuffer();
+      const hash = await crypto.subtle.digest('SHA-256', buf);
+      return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function getDeviceId() {
+      let id = localStorage.getItem('fichadas_device_id');
+      if (!id) {
+        id = crypto.randomUUID();
+        localStorage.setItem('fichadas_device_id', id);
+      }
+      return id;
+    }
+
+    async function loadCompanies() {
+      const { data, error } = await supabase
+        .from('company_members')
+        .select('company_id, companies(name)')
+        .eq('user_id', currentUser.id)
+        .eq('is_active', true);
+
+      if (error) return setMsg(`Error cargando empresas: ${error.message}`, 'err');
+      companySelect.innerHTML = data.map(m =>
+        `<option value="${m.company_id}">${m.companies?.name ?? m.company_id}</option>`
+      ).join('');
+      await loadEvents();
+    }
+
+    async function loadEvents() {
+      const companyId = companySelect.value;
+      if (!companyId) return;
+
+      const { data, error } = await supabase
+        .from('attendance_events')
+        .select('id, punch_type, recorded_at, latitude, longitude, accuracy_meters, review_status, is_exception, exception_reason, selfie_bucket, selfie_path')
+        .eq('company_id', companyId)
+        .order('recorded_at', { ascending: false })
+        .limit(20);
+
+      if (error) {
+        eventsBody.innerHTML = `<tr><td colspan="5" class="err">${error.message}</td></tr>`;
+        return;
+      }
+
+      if (!data || data.length === 0) {
+        eventsBody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">Todavía no hay fichadas registradas.</td></tr>`;
+        return;
+      }
+
+      const rows = await Promise.all(data.map(async ev => {
+        let selfieCell = '—';
+        if (ev.selfie_path) {
+          const { data: signed } = await supabase.storage
+            .from(ev.selfie_bucket || 'selfies')
+            .createSignedUrl(ev.selfie_path, 120);
+          if (signed?.signedUrl) {
+            selfieCell = `<a href="${signed.signedUrl}" target="_blank" rel="noopener">Ver foto</a>`;
+          }
+        }
+        const statusText = ev.is_exception
+          ? `${ev.review_status} (${ev.exception_reason || 'excepción'})`
+          : ev.review_status;
+        return `
+          <tr>
+            <td>${new Date(ev.recorded_at).toLocaleString()}</td>
+            <td>${ev.punch_type}</td>
+            <td>${ev.latitude.toFixed(5)}, ${ev.longitude.toFixed(5)} (±${Math.round(ev.accuracy_meters)}m)</td>
+            <td class="${ev.is_exception ? 'warn' : 'ok'}">${statusText}</td>
+            <td>${selfieCell}</td>
+          </tr>
+        `;
+      }));
+
+      eventsBody.innerHTML = rows.join('');
+    }
+
+    punchForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      punchBtn.disabled = true;
+      setMsg('Obteniendo GPS y registrando fichada...', 'warn');
+
+      try {
+        const companyId = companySelect.value;
+        const punchType = document.getElementById('punchType').value;
+        const file = document.getElementById('selfieInput').files[0];
+        const coords = await getPosition();
+        const clientEventId = crypto.randomUUID();
+
+        let selfiePath = null;
+        let selfieHash = null;
+
+        if (file) {
+          selfieHash = await sha256Hex(file);
+          const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
+          selfiePath = `${companyId}/${currentUser.id}/pending/${clientEventId}.${ext}`;
+          const { error: upErr } = await supabase.storage
+            .from('selfies')
+            .upload(selfiePath, file, { contentType: file.type || 'image/jpeg', upsert: false });
+          if (upErr) throw new Error(`Error subiendo selfie: ${upErr.message}`);
+        }
+
+        const { data, error } = await supabase.rpc('record_punch', {
+          p_company_id: companyId,
+          p_client_event_id: clientEventId,
+          p_punch_type: punchType,
+          p_recorded_at: new Date().toISOString(),
+          p_latitude: coords.latitude,
+          p_longitude: coords.longitude,
+          p_accuracy_meters: coords.accuracy,
+          p_device_id: getDeviceId(),
+          p_device_platform: navigator.platform || 'web',
+          p_device_model: navigator.userAgent.slice(0, 80),
+          p_app_version: 'web-0.1',
+          p_is_mock_location: false,
+          p_selfie_path: selfiePath,
+          p_selfie_sha256: selfieHash,
+          p_altitude_meters: coords.altitude,
+          p_speed_mps: coords.speed
+        });
+
+        if (error) throw new Error(`Error en record_punch: ${error.message}`);
+
+        setMsg(
+          `Fichada guardada (${data.status}). Estado: ${data.review_status}` +
+          (data.is_exception ? ` | Excepción: ${data.exception_reason}` : ''),
+          data.is_exception ? 'warn' : 'ok'
+        );
+        document.getElementById('selfieInput').value = '';
+        await loadEvents();
+      } catch (err) {
+        setMsg(err.message, 'err');
+      } finally {
+        punchBtn.disabled = false;
+      }
+    });
+
+    companySelect.addEventListener('change', loadEvents);
+    refreshBtn.addEventListener('click', loadEvents);
+
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) {
+      window.location.href = './index.html';
+    } else {
+      currentUser = session.user;
+      sessionInfo.textContent = `Usuario: ${currentUser.email}`;
+      await loadCompanies();
+    }
+  </script>
+</body>
+</html>
