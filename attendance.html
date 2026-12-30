@@ -12,7 +12,7 @@
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
-    .wrap { max-width: 1080px; margin: 0 auto; }
+    .wrap { max-width: 1120px; margin: 0 auto; }
     .card {
       background: var(--card); border: 1px solid var(--border);
       border-radius: 16px; padding: 22px; margin-bottom: 16px;
@@ -33,13 +33,14 @@
     }
     button.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
     button.small { padding: 6px 10px; font-size: 13px; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th, td { padding: 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
     .msg { margin-top: 10px; font-size: 14px; white-space: pre-wrap; }
     .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: rgba(56,189,248,.15); color: var(--accent); }
+    .reviewed-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: rgba(34,197,94,.16); color: var(--ok); margin-left: 6px; }
     .hidden { display: none; }
-    /* Modal de selfie */
     .modal {
       position: fixed; inset: 0; background: rgba(2,6,23,.82);
       display: none; place-items: center; padding: 20px; z-index: 50;
@@ -113,7 +114,7 @@
               <th id="memberHeader" class="hidden">Persona</th>
               <th>Tipo</th>
               <th>GPS (Google Maps)</th>
-              <th>Estado</th>
+              <th>Estado y revisión</th>
               <th>Selfie</th>
               <th id="actionsHeader" class="hidden">Revisión</th>
             </tr>
@@ -167,6 +168,7 @@
     let currentUser = null;
     let membershipsMap = new Map();
     let memberNamesMap = new Map();
+    let eventsCache = new Map();
 
     function setMsg(text, cls = 'ok') {
       punchMsg.textContent = text;
@@ -217,22 +219,71 @@
       photoModal.classList.add('open');
     };
 
-    window.reviewEvent = async (eventId, newStatus) => {
-      const note = prompt(`Motivo o nota para marcar como "${newStatus}" (opcional):`) ?? null;
+    window.approveEvent = async (eventId) => {
+      const existingNote = eventsCache.get(eventId)?.review_note ?? null;
       const { error } = await supabase
         .from('attendance_events')
         .update({
-          review_status: newStatus,
+          review_status: 'approved',
           reviewed_by: currentUser.id,
           reviewed_at: new Date().toISOString(),
-          review_note: note || null
+          review_note: existingNote
         })
         .eq('id', eventId);
 
-      if (error) {
-        alert(`No se pudo actualizar: ${error.message}`);
-        return;
-      }
+      if (error) return alert(`No se pudo aprobar: ${error.message}`);
+      await loadEvents();
+    };
+
+    window.rejectEvent = async (eventId) => {
+      const prev = eventsCache.get(eventId)?.review_note || '';
+      const note = prompt('Motivo del rechazo (requerido):', prev);
+      if (note === null) return;
+      if (!note.trim()) return alert('Debés ingresar un motivo para rechazar.');
+
+      const { error } = await supabase
+        .from('attendance_events')
+        .update({
+          review_status: 'rejected',
+          reviewed_by: currentUser.id,
+          reviewed_at: new Date().toISOString(),
+          review_note: note.trim()
+        })
+        .eq('id', eventId);
+
+      if (error) return alert(`No se pudo rechazar: ${error.message}`);
+      await loadEvents();
+    };
+
+    window.editNote = async (eventId) => {
+      const prev = eventsCache.get(eventId)?.review_note || '';
+      const note = prompt('Editar comentario / nota de revisión:', prev);
+      if (note === null) return;
+
+      const { error } = await supabase
+        .from('attendance_events')
+        .update({
+          review_note: note.trim() || null,
+          reviewed_by: currentUser.id,
+          reviewed_at: new Date().toISOString()
+        })
+        .eq('id', eventId);
+
+      if (error) return alert(`No se pudo guardar el comentario: ${error.message}`);
+      await loadEvents();
+    };
+
+    window.undoReview = async (eventId) => {
+      const { error } = await supabase
+        .from('attendance_events')
+        .update({
+          review_status: 'pending_review',
+          reviewed_by: null,
+          reviewed_at: null
+        })
+        .eq('id', eventId);
+
+      if (error) return alert(`No se pudo deshacer: ${error.message}`);
       await loadEvents();
     };
 
@@ -276,7 +327,7 @@
 
       let query = supabase
         .from('attendance_events')
-        .select('id, user_id, punch_type, recorded_at, latitude, longitude, accuracy_meters, review_status, is_exception, exception_reason, review_note, selfie_bucket, selfie_path')
+        .select('id, user_id, punch_type, recorded_at, latitude, longitude, accuracy_meters, review_status, is_exception, exception_reason, reviewed_by, reviewed_at, review_note, selfie_bucket, selfie_path')
         .eq('company_id', companyId)
         .order('recorded_at', { ascending: false })
         .limit(40);
@@ -297,10 +348,18 @@
         return;
       }
 
+      eventsCache = new Map(data.map(ev => [ev.id, ev]));
+
       eventsBody.innerHTML = data.map(ev => {
         const photoBtn = ev.selfie_path
           ? `<button type="button" class="ghost small" onclick="openPhoto('${ev.selfie_bucket || 'selfies'}','${ev.selfie_path}','${ev.punch_type} · ${new Date(ev.recorded_at).toLocaleString()}')">Ver foto</button>`
           : '—';
+
+        const isReviewed = Boolean(ev.reviewed_at) && ev.review_status !== 'pending_review';
+        const reviewerName = ev.reviewed_by ? (memberNamesMap.get(ev.reviewed_by) || 'Revisor') : null;
+        const reviewedBadge = isReviewed
+          ? `<span class="reviewed-pill">Revisada${reviewerName ? ` · ${reviewerName}` : ''}</span>`
+          : '';
 
         const statusText = ev.is_exception
           ? `${ev.review_status} (${ev.exception_reason || 'excepción'})`
@@ -312,8 +371,12 @@
 
         const actionsCell = manager
           ? `<td>
-              <button type="button" class="small" onclick="reviewEvent('${ev.id}','approved')">Aprobar</button>
-              <button type="button" class="ghost small" onclick="reviewEvent('${ev.id}','rejected')">Rechazar</button>
+              <div class="actions">
+                ${ev.review_status !== 'approved' ? `<button type="button" class="small" onclick="approveEvent('${ev.id}')">Aprobar</button>` : ''}
+                ${ev.review_status !== 'rejected' ? `<button type="button" class="ghost small" onclick="rejectEvent('${ev.id}')">Rechazar</button>` : ''}
+                <button type="button" class="ghost small" onclick="editNote('${ev.id}')">Comentario</button>
+                ${isReviewed ? `<button type="button" class="ghost small" onclick="undoReview('${ev.id}')">Deshacer</button>` : ''}
+              </div>
             </td>`
           : '';
 
@@ -329,7 +392,8 @@
               <div style="color:var(--muted); font-size:12px;">Error aprox.: ±${Math.round(ev.accuracy_meters)} m</div>
             </td>
             <td class="${ev.is_exception ? 'warn' : 'ok'}">
-              ${statusText}
+              ${statusText} ${reviewedBadge}
+              ${ev.reviewed_at ? `<div style="color:var(--muted); font-size:11px;">Revisado: ${new Date(ev.reviewed_at).toLocaleString()}</div>` : ''}
               ${ev.review_note ? `<div style="color:var(--muted); font-size:12px;">Nota: ${ev.review_note}</div>` : ''}
             </td>
             <td>${photoBtn}</td>
@@ -373,7 +437,7 @@
           p_device_id: getDeviceId(),
           p_device_platform: navigator.platform || 'web',
           p_device_model: navigator.userAgent.slice(0, 80),
-          p_app_version: 'web-0.2',
+          p_app_version: 'web-0.3',
           p_is_mock_location: false,
           p_selfie_path: selfiePath,
           p_selfie_sha256: selfieHash,
