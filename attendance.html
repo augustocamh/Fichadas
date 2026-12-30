@@ -12,13 +12,14 @@
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
-    .wrap { max-width: 900px; margin: 0 auto; }
+    .wrap { max-width: 1080px; margin: 0 auto; }
     .card {
       background: var(--card); border: 1px solid var(--border);
       border-radius: 16px; padding: 22px; margin-bottom: 16px;
     }
     .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-    a { color: var(--accent); text-decoration: none; font-weight: 700; }
+    a { color: var(--accent); text-decoration: none; font-weight: 600; }
+    a:hover { text-decoration: underline; }
     label { display: block; font-size: 14px; margin-bottom: 6px; color: #cbd5e1; }
     select, input {
       width: 100%; padding: 11px; border-radius: 10px;
@@ -27,13 +28,28 @@
     }
     .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
     button {
-      padding: 12px 18px; border-radius: 10px; border: 0;
+      padding: 10px 16px; border-radius: 10px; border: 0;
       background: var(--accent); color: #082f49; font-weight: 700; cursor: pointer;
     }
+    button.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    button.small { padding: 6px 10px; font-size: 13px; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { padding: 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th, td { padding: 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
     .msg { margin-top: 10px; font-size: 14px; white-space: pre-wrap; }
     .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: rgba(56,189,248,.15); color: var(--accent); }
+    .hidden { display: none; }
+    /* Modal de selfie */
+    .modal {
+      position: fixed; inset: 0; background: rgba(2,6,23,.82);
+      display: none; place-items: center; padding: 20px; z-index: 50;
+    }
+    .modal.open { display: grid; }
+    .modal-box {
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      max-width: 520px; width: 100%; padding: 18px;
+    }
+    .modal-box img { width: 100%; border-radius: 12px; display: block; margin-bottom: 12px; }
   </style>
 </head>
 <body>
@@ -75,22 +91,50 @@
 
     <div class="card">
       <div class="row" style="margin-bottom:10px;">
-        <h2 style="margin:0;">Últimas fichadas</h2>
-        <button type="button" id="refreshBtn" style="background:transparent; color:var(--text); border:1px solid var(--border);">Actualizar</button>
+        <div>
+          <h2 style="margin:0;">Fichadas <span id="scopeBadge" class="badge">Mis fichadas</span></h2>
+        </div>
+        <div class="row" style="gap:8px;">
+          <select id="statusFilter" style="width:auto; margin:0; padding:8px 10px; font-size:13px;">
+            <option value="all">Todos los estados</option>
+            <option value="pending_review">Pendiente revisión</option>
+            <option value="auto_ok">OK automático</option>
+            <option value="approved">Aprobada</option>
+            <option value="rejected">Rechazada</option>
+          </select>
+          <button type="button" id="refreshBtn" class="ghost">Actualizar</button>
+        </div>
       </div>
       <div style="overflow-x:auto;">
         <table>
           <thead>
             <tr>
               <th>Fecha/Hora</th>
+              <th id="memberHeader" class="hidden">Persona</th>
               <th>Tipo</th>
-              <th>GPS</th>
+              <th>GPS (Google Maps)</th>
               <th>Estado</th>
               <th>Selfie</th>
+              <th id="actionsHeader" class="hidden">Revisión</th>
             </tr>
           </thead>
           <tbody id="eventsBody"></tbody>
         </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Visor de foto -->
+  <div id="photoModal" class="modal" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="row" style="margin-bottom:10px;">
+        <strong id="photoTitle">Selfie de fichada</strong>
+        <button type="button" id="closeModalBtn" class="ghost small">Cerrar</button>
+      </div>
+      <img id="photoImg" alt="Selfie" />
+      <div class="row">
+        <a id="photoExternalLink" href="#" target="_blank" rel="noopener">Abrir enlace temporal</a>
+        <span style="color:var(--muted); font-size:12px;">Expira en 2 min</span>
       </div>
     </div>
   </div>
@@ -104,22 +148,43 @@
 
     const sessionInfo = document.getElementById('sessionInfo');
     const companySelect = document.getElementById('companySelect');
+    const statusFilter = document.getElementById('statusFilter');
     const punchForm = document.getElementById('punchForm');
     const punchBtn = document.getElementById('punchBtn');
     const punchMsg = document.getElementById('punchMsg');
     const eventsBody = document.getElementById('eventsBody');
     const refreshBtn = document.getElementById('refreshBtn');
+    const scopeBadge = document.getElementById('scopeBadge');
+    const memberHeader = document.getElementById('memberHeader');
+    const actionsHeader = document.getElementById('actionsHeader');
+
+    const photoModal = document.getElementById('photoModal');
+    const photoImg = document.getElementById('photoImg');
+    const photoTitle = document.getElementById('photoTitle');
+    const photoExternalLink = document.getElementById('photoExternalLink');
+    const closeModalBtn = document.getElementById('closeModalBtn');
 
     let currentUser = null;
+    let membershipsMap = new Map();
+    let memberNamesMap = new Map();
 
     function setMsg(text, cls = 'ok') {
       punchMsg.textContent = text;
       punchMsg.className = `msg ${cls}`;
     }
 
+    function mapsUrl(lat, lng) {
+      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lng}`)}`;
+    }
+
+    function isManager(companyId) {
+      const role = membershipsMap.get(companyId)?.role;
+      return role === 'admin' || role === 'supervisor';
+    }
+
     function getPosition() {
       return new Promise((resolve, reject) => {
-        if (!navigator.geolocation) return reject(new Error('GPS no disponible en este navegador'));
+        if (!navigator.geolocation) return reject(new Error('GPS no disponible'));
         navigator.geolocation.getCurrentPosition(
           pos => resolve(pos.coords),
           err => reject(new Error(`Error de GPS: ${err.message}`)),
@@ -136,73 +201,142 @@
 
     function getDeviceId() {
       let id = localStorage.getItem('fichadas_device_id');
-      if (!id) {
-        id = crypto.randomUUID();
-        localStorage.setItem('fichadas_device_id', id);
-      }
+      if (!id) { id = crypto.randomUUID(); localStorage.setItem('fichadas_device_id', id); }
       return id;
     }
+
+    window.openPhoto = async (bucket, path, label) => {
+      const { data, error } = await supabase.storage.from(bucket || 'selfies').createSignedUrl(path, 120);
+      if (error || !data?.signedUrl) {
+        alert(`No se pudo abrir la foto: ${error?.message || 'sin URL'}`);
+        return;
+      }
+      photoTitle.textContent = label || 'Selfie de fichada';
+      photoImg.src = data.signedUrl;
+      photoExternalLink.href = data.signedUrl;
+      photoModal.classList.add('open');
+    };
+
+    window.reviewEvent = async (eventId, newStatus) => {
+      const note = prompt(`Motivo o nota para marcar como "${newStatus}" (opcional):`) ?? null;
+      const { error } = await supabase
+        .from('attendance_events')
+        .update({
+          review_status: newStatus,
+          reviewed_by: currentUser.id,
+          reviewed_at: new Date().toISOString(),
+          review_note: note || null
+        })
+        .eq('id', eventId);
+
+      if (error) {
+        alert(`No se pudo actualizar: ${error.message}`);
+        return;
+      }
+      await loadEvents();
+    };
+
+    closeModalBtn.addEventListener('click', () => photoModal.classList.remove('open'));
+    photoModal.addEventListener('click', (e) => { if (e.target === photoModal) photoModal.classList.remove('open'); });
 
     async function loadCompanies() {
       const { data, error } = await supabase
         .from('company_members')
-        .select('company_id, companies(name)')
+        .select('company_id, role, full_name, companies(name)')
         .eq('user_id', currentUser.id)
         .eq('is_active', true);
 
       if (error) return setMsg(`Error cargando empresas: ${error.message}`, 'err');
+      membershipsMap = new Map(data.map(m => [m.company_id, m]));
       companySelect.innerHTML = data.map(m =>
-        `<option value="${m.company_id}">${m.companies?.name ?? m.company_id}</option>`
+        `<option value="${m.company_id}">${m.companies?.name ?? m.company_id} (${m.role})</option>`
       ).join('');
       await loadEvents();
+    }
+
+    async function loadMemberNames(companyId) {
+      memberNamesMap = new Map();
+      if (!isManager(companyId)) return;
+      const { data } = await supabase
+        .from('company_members')
+        .select('user_id, full_name, role')
+        .eq('company_id', companyId);
+      (data || []).forEach(m => memberNamesMap.set(m.user_id, m.full_name || m.user_id.slice(0, 8)));
     }
 
     async function loadEvents() {
       const companyId = companySelect.value;
       if (!companyId) return;
 
-      const { data, error } = await supabase
+      const manager = isManager(companyId);
+      scopeBadge.textContent = manager ? 'Vista equipo (admin/supervisor)' : 'Mis fichadas';
+      memberHeader.classList.toggle('hidden', !manager);
+      actionsHeader.classList.toggle('hidden', !manager);
+      await loadMemberNames(companyId);
+
+      let query = supabase
         .from('attendance_events')
-        .select('id, punch_type, recorded_at, latitude, longitude, accuracy_meters, review_status, is_exception, exception_reason, selfie_bucket, selfie_path')
+        .select('id, user_id, punch_type, recorded_at, latitude, longitude, accuracy_meters, review_status, is_exception, exception_reason, review_note, selfie_bucket, selfie_path')
         .eq('company_id', companyId)
         .order('recorded_at', { ascending: false })
-        .limit(20);
+        .limit(40);
+
+      if (statusFilter.value !== 'all') {
+        query = query.eq('review_status', statusFilter.value);
+      }
+
+      const { data, error } = await query;
+      const colSpan = manager ? 7 : 5;
 
       if (error) {
-        eventsBody.innerHTML = `<tr><td colspan="5" class="err">${error.message}</td></tr>`;
+        eventsBody.innerHTML = `<tr><td colspan="${colSpan}" class="err">${error.message}</td></tr>`;
         return;
       }
-
       if (!data || data.length === 0) {
-        eventsBody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">Todavía no hay fichadas registradas.</td></tr>`;
+        eventsBody.innerHTML = `<tr><td colspan="${colSpan}" style="color:var(--muted);">No hay fichadas para este filtro.</td></tr>`;
         return;
       }
 
-      const rows = await Promise.all(data.map(async ev => {
-        let selfieCell = '—';
-        if (ev.selfie_path) {
-          const { data: signed } = await supabase.storage
-            .from(ev.selfie_bucket || 'selfies')
-            .createSignedUrl(ev.selfie_path, 120);
-          if (signed?.signedUrl) {
-            selfieCell = `<a href="${signed.signedUrl}" target="_blank" rel="noopener">Ver foto</a>`;
-          }
-        }
+      eventsBody.innerHTML = data.map(ev => {
+        const photoBtn = ev.selfie_path
+          ? `<button type="button" class="ghost small" onclick="openPhoto('${ev.selfie_bucket || 'selfies'}','${ev.selfie_path}','${ev.punch_type} · ${new Date(ev.recorded_at).toLocaleString()}')">Ver foto</button>`
+          : '—';
+
         const statusText = ev.is_exception
           ? `${ev.review_status} (${ev.exception_reason || 'excepción'})`
           : ev.review_status;
+
+        const memberCell = manager
+          ? `<td>${memberNamesMap.get(ev.user_id) || ev.user_id.slice(0, 8)}</td>`
+          : '';
+
+        const actionsCell = manager
+          ? `<td>
+              <button type="button" class="small" onclick="reviewEvent('${ev.id}','approved')">Aprobar</button>
+              <button type="button" class="ghost small" onclick="reviewEvent('${ev.id}','rejected')">Rechazar</button>
+            </td>`
+          : '';
+
         return `
           <tr>
             <td>${new Date(ev.recorded_at).toLocaleString()}</td>
+            ${memberCell}
             <td>${ev.punch_type}</td>
-            <td>${ev.latitude.toFixed(5)}, ${ev.longitude.toFixed(5)} (±${Math.round(ev.accuracy_meters)}m)</td>
-            <td class="${ev.is_exception ? 'warn' : 'ok'}">${statusText}</td>
-            <td>${selfieCell}</td>
+            <td>
+              <a href="${mapsUrl(ev.latitude, ev.longitude)}" target="_blank" rel="noopener">
+                ${ev.latitude.toFixed(5)}, ${ev.longitude.toFixed(5)}
+              </a>
+              <div style="color:var(--muted); font-size:12px;">Error aprox.: ±${Math.round(ev.accuracy_meters)} m</div>
+            </td>
+            <td class="${ev.is_exception ? 'warn' : 'ok'}">
+              ${statusText}
+              ${ev.review_note ? `<div style="color:var(--muted); font-size:12px;">Nota: ${ev.review_note}</div>` : ''}
+            </td>
+            <td>${photoBtn}</td>
+            ${actionsCell}
           </tr>
         `;
-      }));
-
-      eventsBody.innerHTML = rows.join('');
+      }).join('');
     }
 
     punchForm.addEventListener('submit', async (e) => {
@@ -217,9 +351,7 @@
         const coords = await getPosition();
         const clientEventId = crypto.randomUUID();
 
-        let selfiePath = null;
-        let selfieHash = null;
-
+        let selfiePath = null, selfieHash = null;
         if (file) {
           selfieHash = await sha256Hex(file);
           const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
@@ -241,7 +373,7 @@
           p_device_id: getDeviceId(),
           p_device_platform: navigator.platform || 'web',
           p_device_model: navigator.userAgent.slice(0, 80),
-          p_app_version: 'web-0.1',
+          p_app_version: 'web-0.2',
           p_is_mock_location: false,
           p_selfie_path: selfiePath,
           p_selfie_sha256: selfieHash,
@@ -250,7 +382,6 @@
         });
 
         if (error) throw new Error(`Error en record_punch: ${error.message}`);
-
         setMsg(
           `Fichada guardada (${data.status}). Estado: ${data.review_status}` +
           (data.is_exception ? ` | Excepción: ${data.exception_reason}` : ''),
@@ -266,6 +397,7 @@
     });
 
     companySelect.addEventListener('change', loadEvents);
+    statusFilter.addEventListener('change', loadEvents);
     refreshBtn.addEventListener('click', loadEvents);
 
     const { data: { session } } = await supabase.auth.getSession();
