@@ -12,7 +12,7 @@
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
-    .wrap { max-width: 1120px; margin: 0 auto; }
+    .wrap { max-width: 1160px; margin: 0 auto; }
     .card {
       background: var(--card); border: 1px solid var(--border);
       border-radius: 16px; padding: 22px; margin-bottom: 16px;
@@ -21,7 +21,7 @@
     a { color: var(--accent); text-decoration: none; font-weight: 600; }
     a:hover { text-decoration: underline; }
     label { display: block; font-size: 14px; margin-bottom: 6px; color: #cbd5e1; }
-    select, input {
+    select, input, textarea {
       width: 100%; padding: 11px; border-radius: 10px;
       border: 1px solid var(--border); background: #0f172a; color: var(--text);
       margin-bottom: 12px; font-size: 15px;
@@ -40,6 +40,7 @@
     .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: rgba(56,189,248,.15); color: var(--accent); }
     .reviewed-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: rgba(34,197,94,.16); color: var(--ok); margin-left: 6px; }
+    .corrected-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: rgba(245,158,11,.18); color: var(--warn); margin-top: 4px; }
     .hidden { display: none; }
     .modal {
       position: fixed; inset: 0; background: rgba(2,6,23,.82);
@@ -140,6 +141,33 @@
     </div>
   </div>
 
+  <!-- Modal para corregir tipo de fichada -->
+  <div id="correctModal" class="modal" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div class="row" style="margin-bottom:10px;">
+        <strong>Corregir tipo de fichada</strong>
+        <button type="button" id="closeCorrectBtn" class="ghost small">Cancelar</button>
+      </div>
+      <p id="correctInfo" style="color:var(--muted); font-size:13px; margin-top:0;"></p>
+      <form id="correctForm">
+        <label for="correctTypeSelect">Nuevo tipo de fichada</label>
+        <select id="correctTypeSelect">
+          <option value="work_start">Inicio de jornada</option>
+          <option value="lunch_start">Inicio de descanso</option>
+          <option value="lunch_end">Fin de descanso</option>
+          <option value="work_end">Fin de jornada</option>
+        </select>
+
+        <label for="correctNoteInput">Motivo o nota de la corrección (opcional)</label>
+        <textarea id="correctNoteInput" rows="2" placeholder="Ej.: El empleado eligió mal al fichar la salida."></textarea>
+
+        <div class="row" style="justify-content:flex-end;">
+          <button type="submit" id="saveCorrectBtn">Guardar corrección</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script type="module">
     import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -181,11 +209,11 @@
     };
 
     function formatPunchType(type) {
-      return PUNCH_LABELS[type] || type.replaceAll('_', ' ');
+      return PUNCH_LABELS[type] || (type ? type.replaceAll('_', ' ') : '—');
     }
 
     function formatStatus(status) {
-      return STATUS_LABELS[status] || status.replaceAll('_', ' ');
+      return STATUS_LABELS[status] || (status ? status.replaceAll('_', ' ') : '—');
     }
 
     function formatExceptions(reasonText) {
@@ -216,10 +244,18 @@
     const photoExternalLink = document.getElementById('photoExternalLink');
     const closeModalBtn = document.getElementById('closeModalBtn');
 
+    const correctModal = document.getElementById('correctModal');
+    const closeCorrectBtn = document.getElementById('closeCorrectBtn');
+    const correctForm = document.getElementById('correctForm');
+    const correctInfo = document.getElementById('correctInfo');
+    const correctTypeSelect = document.getElementById('correctTypeSelect');
+    const correctNoteInput = document.getElementById('correctNoteInput');
+
     let currentUser = null;
     let membershipsMap = new Map();
     let memberNamesMap = new Map();
     let eventsCache = new Map();
+    let correctingEventId = null;
 
     function setMsg(text, cls = 'ok') {
       punchMsg.textContent = text;
@@ -269,6 +305,49 @@
       photoExternalLink.href = data.signedUrl;
       photoModal.classList.add('open');
     };
+
+    window.openCorrectModal = (eventId) => {
+      const ev = eventsCache.get(eventId);
+      if (!ev) return;
+      correctingEventId = eventId;
+      const who = memberNamesMap.get(ev.user_id) || 'Empleado';
+      correctInfo.textContent = `${who} · ${new Date(ev.recorded_at).toLocaleString()} · Actual: ${formatPunchType(ev.punch_type)}`;
+      correctTypeSelect.value = ev.punch_type;
+      correctNoteInput.value = ev.review_note || '';
+      correctModal.classList.add('open');
+    };
+
+    correctForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!correctingEventId) return;
+      const ev = eventsCache.get(correctingEventId);
+      const newType = correctTypeSelect.value;
+      const newNote = correctNoteInput.value.trim();
+
+      if (newType === ev.punch_type) {
+        alert('Elegí un tipo diferente al actual.');
+        return;
+      }
+
+      const { error } = await supabase
+        .from('attendance_events')
+        .update({
+          punch_type: newType,
+          original_punch_type: ev.original_punch_type || ev.punch_type,
+          corrected_by: currentUser.id,
+          corrected_at: new Date().toISOString(),
+          review_status: 'approved',
+          reviewed_by: currentUser.id,
+          reviewed_at: new Date().toISOString(),
+          review_note: newNote || ev.review_note || null
+        })
+        .eq('id', correctingEventId);
+
+      if (error) return alert(`No se pudo guardar la corrección: ${error.message}`);
+      correctModal.classList.remove('open');
+      correctingEventId = null;
+      await loadEvents();
+    });
 
     window.approveEvent = async (eventId) => {
       const existingNote = eventsCache.get(eventId)?.review_note ?? null;
@@ -340,6 +419,10 @@
 
     closeModalBtn.addEventListener('click', () => photoModal.classList.remove('open'));
     photoModal.addEventListener('click', (e) => { if (e.target === photoModal) photoModal.classList.remove('open'); });
+    closeCorrectBtn.addEventListener('click', () => { correctModal.classList.remove('open'); correctingEventId = null; });
+    correctModal.addEventListener('click', (e) => {
+      if (e.target === correctModal) { correctModal.classList.remove('open'); correctingEventId = null; }
+    });
 
     async function loadCompanies() {
       const { data, error } = await supabase
@@ -379,7 +462,7 @@
 
       let query = supabase
         .from('attendance_events')
-        .select('id, user_id, punch_type, recorded_at, latitude, longitude, accuracy_meters, review_status, is_exception, exception_reason, reviewed_by, reviewed_at, review_note, selfie_bucket, selfie_path')
+        .select('id, user_id, punch_type, original_punch_type, corrected_by, corrected_at, recorded_at, latitude, longitude, accuracy_meters, review_status, is_exception, exception_reason, reviewed_by, reviewed_at, review_note, selfie_bucket, selfie_path')
         .eq('company_id', companyId)
         .order('recorded_at', { ascending: false })
         .limit(40);
@@ -404,6 +487,10 @@
 
       eventsBody.innerHTML = data.map(ev => {
         const punchLabel = formatPunchType(ev.punch_type);
+        const correctedTag = ev.original_punch_type
+          ? `<div><span class="corrected-pill">Corregida (antes: ${formatPunchType(ev.original_punch_type)})</span></div>`
+          : '';
+
         const photoBtn = ev.selfie_path
           ? `<button type="button" class="ghost small" onclick="openPhoto('${ev.selfie_bucket || 'selfies'}','${ev.selfie_path}','${punchLabel} · ${new Date(ev.recorded_at).toLocaleString()}')">Ver foto</button>`
           : '—';
@@ -428,6 +515,7 @@
               <div class="actions">
                 ${ev.review_status !== 'approved' ? `<button type="button" class="small" onclick="approveEvent('${ev.id}')">Aprobar</button>` : ''}
                 ${ev.review_status !== 'rejected' ? `<button type="button" class="ghost small" onclick="rejectEvent('${ev.id}')">Rechazar</button>` : ''}
+                <button type="button" class="ghost small" onclick="openCorrectModal('${ev.id}')">Corregir tipo</button>
                 <button type="button" class="ghost small" onclick="editNote('${ev.id}')">Comentario</button>
                 ${isReviewed ? `<button type="button" class="ghost small" onclick="undoReview('${ev.id}')">Deshacer</button>` : ''}
               </div>
@@ -438,7 +526,7 @@
           <tr>
             <td>${new Date(ev.recorded_at).toLocaleString()}</td>
             ${memberCell}
-            <td>${punchLabel}</td>
+            <td>${punchLabel}${correctedTag}</td>
             <td>
               <a href="${mapsUrl(ev.latitude, ev.longitude)}" target="_blank" rel="noopener">
                 ${ev.latitude.toFixed(5)}, ${ev.longitude.toFixed(5)}
@@ -491,7 +579,7 @@
           p_device_id: getDeviceId(),
           p_device_platform: navigator.platform || 'web',
           p_device_model: navigator.userAgent.slice(0, 80),
-          p_app_version: 'web-0.4',
+          p_app_version: 'web-0.5',
           p_is_mock_location: false,
           p_selfie_path: selfiePath,
           p_selfie_sha256: selfieHash,
